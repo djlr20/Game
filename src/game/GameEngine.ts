@@ -380,6 +380,16 @@ export class GameEngine {
       if (key === 'e') this.interact();
       if (key === 'q') this.useSkill(1);
       if (key === 'r') this.useUltimate();
+      if (key === 'escape') {
+        // Exit run - return to meta menu
+        if (this.player) {
+          this.metaProgress.soulShards += Math.floor(this.player.soulShards * 0.5); // Keep 50% of shards
+          this.metaProgress.runsCompleted++;
+          this.metaProgress.bestFloor = Math.max(this.metaProgress.bestFloor, this.player.floor);
+          this.saveMetaProgress();
+        }
+        this.screen = 'meta';
+      }
     } else if (this.screen === 'ring_menu') {
       if (key === 'tab' || key === 'escape') this.screen = 'game';
     } else if (this.screen === 'absorption') {
@@ -493,6 +503,13 @@ export class GameEngine {
   }
   
   // ==================== FLOOR GENERATION ====================
+  teleporters: { x: number; y: number; targetX: number; targetY: number; id: string }[] = [];
+  exploredAreas: Set<string> = new Set();
+  fogRadius: number = 120; // Smaller = harder to see
+  teleporterWarning: { x: number; y: number } | null = null;
+  deathPits: { x: number; y: number; damage: number }[] = [];
+  retreatPortal: { x: number; y: number } | null = null;
+  
   generateFloor() {
     this.rooms = [];
     this.monsters = [];
@@ -500,85 +517,205 @@ export class GameEngine {
     this.particles = [];
     this.damageNumbers = [];
     this.pickups = [];
+    this.teleporters = [];
+    this.exploredAreas = new Set();
+    this.deathPits = [];
     
     const floor = this.player!.floor;
-    const numRooms = 4 + Math.floor(floor / 3);
     
-    // Generate rooms in a connected chain layout
-    let currentX = 100;
-    let currentY = 150;
+    // Generate massive confusing labyrinth
+    this.generateMazeLabyrinth(floor);
+  }
+  
+  generateMazeLabyrinth(floor: number) {
+    // Maze parameters - MASSIVE and confusing
+    const mazeWidth = 12 + floor * 3; // 15-42 cells wide
+    const mazeHeight = 12 + floor * 3; // 15-42 cells tall
+    const cellSize = 120; // Size of each maze cell
     
-    for (let i = 0; i < numRooms; i++) {
-      const roomWidth = 320 + Math.random() * 80;
-      const roomHeight = 260 + Math.random() * 60;
-      
-      const room: Room = {
-        x: currentX,
-        y: currentY,
-        width: roomWidth,
-        height: roomHeight,
-        cleared: false,
-        hasBoss: i === numRooms - 1,
-        hasChest: Math.random() > 0.5 && i !== numRooms - 1,
-        monsters: [],
-      };
-      this.rooms.push(room);
-      
-      // Next room position - alternate between right and diagonal
-      if (i % 2 === 0) {
-        currentX += roomWidth + 80; // Go right
-      } else {
-        currentX += 100;
-        currentY += roomHeight + 80; // Go down-right
+    // Create maze using recursive backtracker algorithm
+    const maze: boolean[][] = [];
+    for (let y = 0; y < mazeHeight; y++) {
+      maze[y] = [];
+      for (let x = 0; x < mazeWidth; x++) {
+        maze[y][x] = false; // false = wall, true = path
       }
     }
     
-    // Spawn monsters in rooms
-    for (let i = 0; i < this.rooms.length - 1; i++) {
-      const room = this.rooms[i];
-      const numMonsters = 3 + Math.floor(floor / 2);
-      for (let j = 0; j < numMonsters; j++) {
-        const monster = this.createMonster(
-          room.x + 50 + Math.random() * (room.width - 100),
-          room.y + 50 + Math.random() * (room.height - 100),
-          floor
-        );
-        room.monsters.push(monster);
-        this.monsters.push(monster);
+    // Recursive backtracker
+    const stack: { x: number; y: number }[] = [];
+    const startX = 1;
+    const startY = 1;
+    maze[startY][startX] = true;
+    stack.push({ x: startX, y: startY });
+    
+    while (stack.length > 0) {
+      const current = stack[stack.length - 1];
+      const neighbors: { x: number; y: number; dx: number; dy: number }[] = [];
+      
+      // Check all 4 directions
+      const dirs = [
+        { dx: 0, dy: -2 }, // up
+        { dx: 2, dy: 0 },  // right
+        { dx: 0, dy: 2 },  // down
+        { dx: -2, dy: 0 }  // left
+      ];
+      
+      for (const dir of dirs) {
+        const nx = current.x + dir.dx;
+        const ny = current.y + dir.dy;
+        if (nx > 0 && nx < mazeWidth - 1 && ny > 0 && ny < mazeHeight - 1 && !maze[ny][nx]) {
+          neighbors.push({ x: nx, y: ny, dx: dir.dx, dy: dir.dy });
+        }
+      }
+      
+      if (neighbors.length > 0) {
+        const next = neighbors[Math.floor(Math.random() * neighbors.length)];
+        // Carve path
+        maze[current.y + next.dy / 2][current.x + next.dx / 2] = true;
+        maze[next.y][next.x] = true;
+        stack.push({ x: next.x, y: next.y });
+      } else {
+        stack.pop();
       }
     }
     
-    // Boss room
-    const bossRoom = this.rooms[this.rooms.length - 1];
-    if (floor % 10 === 0 || floor === 10) {
-      const boss = this.createBoss(bossRoom.x + bossRoom.width / 2, bossRoom.y + bossRoom.height / 2, floor);
-      bossRoom.monsters.push(boss);
-      this.monsters.push(boss);
-    } else {
-      // Mini-boss every 5 floors
-      if (floor % 5 === 0) {
-        const miniBoss = this.createMiniBoss(bossRoom.x + bossRoom.width / 2, bossRoom.y + bossRoom.height / 2, floor);
-        bossRoom.monsters.push(miniBoss);
-        this.monsters.push(miniBoss);
-      } else {
-        const numMonsters = 4 + Math.floor(floor / 3);
-        for (let j = 0; j < numMonsters; j++) {
-          const monster = this.createMonster(
-            bossRoom.x + 50 + Math.random() * (bossRoom.width - 100),
-            bossRoom.y + 50 + Math.random() * (bossRoom.height - 100),
-            floor
-          );
-          bossRoom.monsters.push(monster);
-          this.monsters.push(monster);
+    // Add extra passages to create loops and confusion (20% chance)
+    for (let y = 1; y < mazeHeight - 1; y++) {
+      for (let x = 1; x < mazeWidth - 1; x++) {
+        if (!maze[y][x] && Math.random() < 0.2) {
+          maze[y][x] = true;
         }
       }
     }
     
-    // Place player in first room
+    // Convert maze to rooms
+    let roomId = 0;
+    const roomMap: Map<string, number> = new Map();
+    
+    for (let y = 0; y < mazeHeight; y++) {
+      for (let x = 0; x < mazeWidth; x++) {
+        if (maze[y][x]) {
+          const roomX = x * cellSize;
+          const roomY = y * cellSize;
+          const roomWidth = cellSize;
+          const roomHeight = cellSize;
+          
+          const room: Room = {
+            x: roomX,
+            y: roomY,
+            width: roomWidth,
+            height: roomHeight,
+            cleared: false,
+            hasBoss: false,
+            hasChest: Math.random() < 0.1,
+            monsters: [],
+          };
+          
+          this.rooms.push(room);
+          roomMap.set(`${x},${y}`, roomId);
+          roomId++;
+        }
+      }
+    }
+    
+    // Place player at start
     if (this.rooms.length > 0) {
-      this.player!.x = this.rooms[0].x + this.rooms[0].width / 2;
-      this.player!.y = this.rooms[0].y + this.rooms[0].height / 2;
-      this.currentRoom = 0;
+      this.player!.x = this.rooms[0].x + cellSize / 2;
+      this.player!.y = this.rooms[0].y + cellSize / 2;
+    }
+    
+    // Add retreat portal at start (lets player exit run early)
+    this.retreatPortal = {
+      x: this.rooms[0].x + cellSize / 2 + 40,
+      y: this.rooms[0].y + cellSize / 2,
+    };
+    
+    // Find furthest room for exit/boss
+    let maxDist = 0;
+    let exitRoomIdx = 0;
+    for (let i = 0; i < this.rooms.length; i++) {
+      const dx = this.rooms[i].x - this.rooms[0].x;
+      const dy = this.rooms[i].y - this.rooms[0].y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > maxDist) {
+        maxDist = dist;
+        exitRoomIdx = i;
+      }
+    }
+    
+    // Place boss in exit room
+    if (floor % 10 === 0 || floor === 10) {
+      const bossRoom = this.rooms[exitRoomIdx];
+      const boss = this.createBoss(bossRoom.x + cellSize / 2, bossRoom.y + cellSize / 2, floor);
+      bossRoom.monsters.push(boss);
+      this.monsters.push(boss);
+    } else {
+      // Place exit portal
+      const exitRoom = this.rooms[exitRoomIdx];
+      exitRoom.hasBoss = true; // Mark as exit room
+    }
+    
+    // Spawn monsters in random rooms (not start or exit)
+    const monsterRooms = this.rooms.slice(1, -1);
+    for (const room of monsterRooms) {
+      // Higher chance of monsters on higher floors
+      const monsterChance = 0.5 + floor * 0.03;
+      if (Math.random() < monsterChance) {
+        const numMonsters = 1 + Math.floor(Math.random() * (2 + floor / 3));
+        for (let j = 0; j < numMonsters; j++) {
+          const monster = this.createMonster(
+            room.x + 20 + Math.random() * (cellSize - 40),
+            room.y + 20 + Math.random() * (cellSize - 40),
+            floor
+          );
+          room.monsters.push(monster);
+          this.monsters.push(monster);
+        }
+      }
+      
+      // Mini-boss in some rooms
+      if (Math.random() < 0.08 + floor * 0.005) {
+        const miniBoss = this.createMiniBoss(room.x + cellSize / 2, room.y + cellSize / 2, floor);
+        room.monsters.push(miniBoss);
+        this.monsters.push(miniBoss);
+      }
+    }
+    
+    // Add teleport traps (15-25% of rooms depending on floor)
+    const teleporterRooms = this.rooms.filter((_, i) => i > 0 && i < this.rooms.length - 1);
+    const teleporterChance = 0.15 + floor * 0.01; // More teleporters on higher floors
+    const numTeleporters = Math.floor(teleporterRooms.length * teleporterChance);
+    
+    for (let i = 0; i < numTeleporters; i++) {
+      const room = teleporterRooms[Math.floor(Math.random() * teleporterRooms.length)];
+      // Teleport to a random room (often to dead ends or far away)
+      const targetRoom = this.rooms[Math.floor(Math.random() * this.rooms.length)];
+      
+      // Make sure teleporter doesn't go to start or exit
+      if (targetRoom !== this.rooms[0] && !targetRoom.hasBoss) {
+        this.teleporters.push({
+          x: room.x + cellSize / 2,
+          y: room.y + cellSize / 2,
+          targetX: targetRoom.x + cellSize / 2,
+          targetY: targetRoom.y + cellSize / 2,
+          id: Math.random().toString(36).substr(2, 9),
+        });
+      }
+    }
+    
+    // Add death pit traps (spikes that damage player)
+    this.deathPits = [];
+    const numDeathPits = Math.floor(this.rooms.length * 0.05);
+    for (let i = 0; i < numDeathPits; i++) {
+      const room = this.rooms[Math.floor(Math.random() * this.rooms.length)];
+      if (room !== this.rooms[0] && !room.hasBoss) {
+        this.deathPits.push({
+          x: room.x + 20 + Math.random() * (cellSize - 40),
+          y: room.y + 20 + Math.random() * (cellSize - 40),
+          damage: 5 + floor,
+        });
+      }
     }
     
     this.updateMinimap();
@@ -892,29 +1029,34 @@ export class GameEngine {
     if (!this.player) return;
     const p = this.player;
     
+    // Check retreat portal (early exit)
+    if (this.retreatPortal) {
+      const dx = p.x - this.retreatPortal.x;
+      const dy = p.y - this.retreatPortal.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 50) {
+        // Retreat - keep 50% of shards
+        this.metaProgress.soulShards += Math.floor(p.soulShards * 0.5);
+        this.metaProgress.runsCompleted++;
+        this.metaProgress.bestFloor = Math.max(this.metaProgress.bestFloor, p.floor);
+        this.saveMetaProgress();
+        this.screen = 'meta';
+        return;
+      }
+    }
+    
     // Check for exit portal (all monsters dead)
     const allMonstersDead = this.monsters.every(m => m.state === 'dead');
     if (allMonstersDead) {
-      // Check if near last room center (portal location)
-      const lastRoom = this.rooms[this.rooms.length - 1];
-      if (lastRoom) {
-        const portalX = lastRoom.x + lastRoom.width / 2;
-        const portalY = lastRoom.y + lastRoom.height / 2;
+      // Find the exit room (marked with hasBoss in maze)
+      const exitRoom = this.rooms.find(r => r.hasBoss);
+      if (exitRoom) {
+        const portalX = exitRoom.x + exitRoom.width / 2;
+        const portalY = exitRoom.y + exitRoom.height / 2;
         const dx = p.x - portalX;
         const dy = p.y - portalY;
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist < 80) {
-          this.nextFloor();
-          return;
-        }
-      }
-      // Also allow if near any room center when all cleared
-      for (const room of this.rooms) {
-        const cx = room.x + room.width / 2;
-        const cy = room.y + room.height / 2;
-        const dx = p.x - cx;
-        const dy = p.y - cy;
-        if (Math.sqrt(dx * dx + dy * dy) < 60) {
           this.nextFloor();
           return;
         }
@@ -1097,10 +1239,10 @@ export class GameEngine {
     const allDead = this.monsters.every(m => m.state === 'dead');
     if (allDead && this.floorClearedTimer <= 0) {
       // All monsters dead - can proceed
-      this.camera.targetZoom = 1.0;
+      this.camera.targetZoom = 0.9;
       this.floorClearedTimer = 3; // Show notification for 3 seconds
     } else if (!allDead) {
-      this.camera.targetZoom = 1.3;
+      this.camera.targetZoom = 1.1;
     }
   }
   
@@ -1451,6 +1593,45 @@ export class GameEngine {
     }
     this.pickups = this.pickups.filter(pk => pk.life > 0);
     
+    // Update explored areas (fog of war)
+    this.updateFogOfWar(p);
+    
+    // Check teleporter collision
+    this.checkTeleporters(p);
+    
+    // Check teleporter proximity warning
+    this.teleporterWarning = null;
+    for (const teleporter of this.teleporters) {
+      const dx = p.x - teleporter.x;
+      const dy = p.y - teleporter.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 60) {
+        this.teleporterWarning = teleporter;
+        break;
+      }
+    }
+    
+    // Check death pit collision
+    for (const pit of this.deathPits) {
+      const dx = p.x - pit.x;
+      const dy = p.y - pit.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 20 && p.iframes <= 0) {
+        p.hp -= pit.damage * dt * 5;
+        p.hitFlash = 0.1;
+        if (this.animFrame % 10 === 0) {
+          this.particles.push({
+            x: pit.x, y: pit.y,
+            vx: (Math.random() - 0.5) * 50,
+            vy: -30 - Math.random() * 30,
+            life: 0.3, maxLife: 0.3,
+            color: '#ff0000',
+            size: 3,
+          });
+        }
+      }
+    }
+    
     // Update camera
     this.updateCamera(dt);
     
@@ -1465,75 +1646,85 @@ export class GameEngine {
     }
   }
   
-  constrainPlayerToRoom(p: PlayerState) {
-    // Find which room the player is in or closest to
-    let currentRoom: Room | null = null;
-    let minDist = Infinity;
+  updateFogOfWar(p: PlayerState) {
+    // Mark area around player as explored
+    const gridX = Math.floor(p.x / 120);
+    const gridY = Math.floor(p.y / 120);
     
-    for (const room of this.rooms) {
-      const cx = room.x + room.width / 2;
-      const cy = room.y + room.height / 2;
-      const dist = Math.sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2);
-      if (dist < minDist) {
-        minDist = dist;
-        currentRoom = room;
+    // Explore 3x3 area around player
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        this.exploredAreas.add(`${gridX + dx},${gridY + dy}`);
       }
     }
-    
-    if (!currentRoom) return;
-    
-    // Constrain to room bounds (with some padding)
-    const padding = 10;
-    const left = currentRoom.x + padding;
-    const right = currentRoom.x + currentRoom.width - padding;
-    const top = currentRoom.y + padding;
-    const bottom = currentRoom.y + currentRoom.height - padding;
-    
-    // Check if player is in the corridor area (between rooms)
-    let inCorridor = false;
-    const corridorWidth = 40;
-    for (let i = 0; i < this.rooms.length - 1; i++) {
-      const r1 = this.rooms[i];
-      const r2 = this.rooms[i + 1];
-      const cx1 = r1.x + r1.width / 2;
-      const cy1 = r1.y + r1.height / 2;
-      const cx2 = r2.x + r2.width / 2;
-      const cy2 = r2.y + r2.height / 2;
+  }
+  
+  checkTeleporters(p: PlayerState) {
+    for (const teleporter of this.teleporters) {
+      const dx = p.x - teleporter.x;
+      const dy = p.y - teleporter.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
       
-      // Vertical corridor segment
-      const vLeft = cx1 - corridorWidth / 2;
-      const vRight = cx1 + corridorWidth / 2;
-      const vTop = Math.min(cy1, cy2) - corridorWidth / 2;
-      const vBottom = Math.max(cy1, cy2) + corridorWidth / 2;
-      
-      // Horizontal corridor segment
-      const hLeft = Math.min(cx1, cx2) - corridorWidth / 2;
-      const hRight = Math.max(cx1, cx2) + corridorWidth / 2;
-      const hTop = cy2 - corridorWidth / 2;
-      const hBottom = cy2 + corridorWidth / 2;
-      
-      if ((p.x >= vLeft && p.x <= vRight && p.y >= vTop && p.y <= vBottom) ||
-          (p.x >= hLeft && p.x <= hRight && p.y >= hTop && p.y <= hBottom)) {
-        inCorridor = true;
+      if (dist < 30) {
+        // Teleport player
+        p.x = teleporter.targetX;
+        p.y = teleporter.targetY;
+        
+        // Teleport effect
+        for (let i = 0; i < 15; i++) {
+          this.particles.push({
+            x: p.x, y: p.y,
+            vx: (Math.random() - 0.5) * 200,
+            vy: (Math.random() - 0.5) * 200,
+            life: 0.5, maxLife: 0.5,
+            color: '#ff00ff',
+            size: 6,
+          });
+        }
+        
+        audioManager.portal();
+        this.camera.shakeIntensity = 8;
+        
+        // Remove teleporter after use
+        this.teleporters = this.teleporters.filter(t => t.id !== teleporter.id);
+        break;
+      }
+    }
+  }
+  
+  constrainPlayerToRoom(p: PlayerState) {
+    // For maze-based layout, check if player is inside any valid room
+    const cellSize = 120;
+    
+    // Check if player is inside any room
+    let insideAnyRoom = false;
+    for (const room of this.rooms) {
+      if (p.x >= room.x + 5 && p.x <= room.x + room.width - 5 &&
+          p.y >= room.y + 5 && p.y <= room.y + room.height - 5) {
+        insideAnyRoom = true;
         break;
       }
     }
     
-    if (!inCorridor) {
-      // Check if player is inside any room
-      let insideAnyRoom = false;
+    if (!insideAnyRoom) {
+      // Find closest room and push player back
+      let closestRoom: Room | null = null;
+      let minDist = Infinity;
+      
       for (const room of this.rooms) {
-        if (p.x >= room.x && p.x <= room.x + room.width &&
-            p.y >= room.y && p.y <= room.y + room.height) {
-          insideAnyRoom = true;
-          break;
+        const cx = room.x + room.width / 2;
+        const cy = room.y + room.height / 2;
+        const dist = Math.sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2);
+        if (dist < minDist) {
+          minDist = dist;
+          closestRoom = room;
         }
       }
       
-      if (!insideAnyRoom) {
-        // Push player back into the closest room
-        p.x = Math.max(left, Math.min(right, p.x));
-        p.y = Math.max(top, Math.min(bottom, p.y));
+      if (closestRoom) {
+        // Clamp to room bounds
+        p.x = Math.max(closestRoom.x + 10, Math.min(closestRoom.x + closestRoom.width - 10, p.x));
+        p.y = Math.max(closestRoom.y + 10, Math.min(closestRoom.y + closestRoom.height - 10, p.y));
       }
     }
   }
@@ -1915,11 +2106,27 @@ export class GameEngine {
     // Render rooms (floor)
     this.renderRooms();
     
+    // Render retreat portal at start
+    if (this.retreatPortal) {
+      const gridX = Math.floor(this.retreatPortal.x / 120);
+      const gridY = Math.floor(this.retreatPortal.y / 120);
+      if (this.exploredAreas.has(`${gridX},${gridY}`)) {
+        this.renderRetreatPortal(this.retreatPortal.x, this.retreatPortal.y);
+      }
+    }
+    
     // Render exit portal if all cleared
     const allDead = this.monsters.filter(m => m.state !== 'dead').length === 0;
     if (allDead && this.rooms.length > 0) {
-      const lastRoom = this.rooms[this.rooms.length - 1];
-      this.renderPortal(lastRoom.x + lastRoom.width / 2, lastRoom.y + lastRoom.height / 2);
+      // Find the exit room (marked with hasBoss in maze)
+      const exitRoom = this.rooms.find(r => r.hasBoss);
+      if (exitRoom) {
+        const gridX = Math.floor(exitRoom.x / 120);
+        const gridY = Math.floor(exitRoom.y / 120);
+        if (this.exploredAreas.has(`${gridX},${gridY}`)) {
+          this.renderPortal(exitRoom.x + exitRoom.width / 2, exitRoom.y + exitRoom.height / 2);
+        }
+      }
     }
     
     // Render chests
@@ -1996,6 +2203,9 @@ export class GameEngine {
     
     ctx.restore();
     
+    // Render fog of war overlay
+    this.renderFogOfWar();
+    
     // Render HUD (screen space)
     this.renderHUD();
   }
@@ -2012,44 +2222,78 @@ export class GameEngine {
   renderRooms() {
     const ctx = this.ctx;
     const biome = this.getBiomeColors();
+    const cellSize = 120;
     
+    // Render maze cells
     for (const room of this.rooms) {
+      const gridX = Math.floor(room.x / cellSize);
+      const gridY = Math.floor(room.y / cellSize);
+      const key = `${gridX},${gridY}`;
+      
+      // Only render if explored
+      if (!this.exploredAreas.has(key)) continue;
+      
       // Floor
       ctx.fillStyle = biome.floor;
       ctx.fillRect(room.x, room.y, room.width, room.height);
       
-      // Walls
+      // Walls (only draw borders that are adjacent to non-path cells)
       ctx.strokeStyle = biome.wall;
-      ctx.lineWidth = 4;
-      ctx.strokeRect(room.x, room.y, room.width, room.height);
+      ctx.lineWidth = 3;
+      
+      // Check adjacent cells to draw walls properly
+      const hasPathUp = this.exploredAreas.has(`${gridX},${gridY - 1}`);
+      const hasPathDown = this.exploredAreas.has(`${gridX},${gridY + 1}`);
+      const hasPathLeft = this.exploredAreas.has(`${gridX - 1},${gridY}`);
+      const hasPathRight = this.exploredAreas.has(`${gridX + 1},${gridY}`);
+      
+      // Draw walls only where needed
+      if (!hasPathUp) {
+        ctx.beginPath();
+        ctx.moveTo(room.x, room.y);
+        ctx.lineTo(room.x + room.width, room.y);
+        ctx.stroke();
+      }
+      if (!hasPathDown) {
+        ctx.beginPath();
+        ctx.moveTo(room.x, room.y + room.height);
+        ctx.lineTo(room.x + room.width, room.y + room.height);
+        ctx.stroke();
+      }
+      if (!hasPathLeft) {
+        ctx.beginPath();
+        ctx.moveTo(room.x, room.y);
+        ctx.lineTo(room.x, room.y + room.height);
+        ctx.stroke();
+      }
+      if (!hasPathRight) {
+        ctx.beginPath();
+        ctx.moveTo(room.x + room.width, room.y);
+        ctx.lineTo(room.x + room.width, room.y + room.height);
+        ctx.stroke();
+      }
       
       // Floor pattern - biome specific
       ctx.fillStyle = biome.pattern;
       const patternSize = 40;
       for (let gx = room.x + 20; gx < room.x + room.width; gx += patternSize) {
         for (let gy = room.y + 20; gy < room.y + room.height; gy += patternSize) {
-          // Different patterns per biome
           const floor = this.player?.floor || 1;
           if (floor <= 2) {
-            // Grass tufts
             ctx.fillRect(gx, gy, 3, 3);
             ctx.fillRect(gx + 2, gy - 2, 2, 2);
           } else if (floor <= 4) {
-            // Crystal shards
             ctx.beginPath();
             ctx.moveTo(gx, gy + 4);
             ctx.lineTo(gx + 2, gy);
             ctx.lineTo(gx + 4, gy + 4);
             ctx.fill();
           } else if (floor <= 6) {
-            // Stone tiles
             ctx.fillRect(gx, gy, 6, 6);
           } else if (floor <= 8) {
-            // Void cracks
             ctx.fillRect(gx, gy, 1, 8);
             ctx.fillRect(gx - 2, gy + 3, 6, 1);
           } else {
-            // Golden runes
             ctx.beginPath();
             ctx.arc(gx + 3, gy + 3, 3, 0, Math.PI * 2);
             ctx.fill();
@@ -2064,29 +2308,71 @@ export class GameEngine {
       }
     }
     
-    // Draw corridors between rooms
-    ctx.fillStyle = biome.floor;
-    ctx.strokeStyle = biome.wall;
-    ctx.lineWidth = 2;
-    for (let i = 0; i < this.rooms.length - 1; i++) {
-      const r1 = this.rooms[i];
-      const r2 = this.rooms[i + 1];
-      const cx1 = r1.x + r1.width / 2;
-      const cy1 = r1.y + r1.height / 2;
-      const cx2 = r2.x + r2.width / 2;
-      const cy2 = r2.y + r2.height / 2;
+    // Render teleporters
+    for (const teleporter of this.teleporters) {
+      const gridX = Math.floor(teleporter.x / cellSize);
+      const gridY = Math.floor(teleporter.y / cellSize);
+      const key = `${gridX},${gridY}`;
       
-      // L-shaped corridor
-      const corridorWidth = 40;
-      ctx.fillRect(cx1 - corridorWidth/2, Math.min(cy1, cy2) - corridorWidth/2, 
-                   corridorWidth, Math.abs(cy2 - cy1) + corridorWidth);
-      ctx.fillRect(Math.min(cx1, cx2) - corridorWidth/2, cy2 - corridorWidth/2,
-                   Math.abs(cx2 - cx1) + corridorWidth, corridorWidth);
+      if (!this.exploredAreas.has(key)) continue;
       
-      ctx.strokeRect(cx1 - corridorWidth/2, Math.min(cy1, cy2) - corridorWidth/2, 
-                     corridorWidth, Math.abs(cy2 - cy1) + corridorWidth);
-      ctx.strokeRect(Math.min(cx1, cx2) - corridorWidth/2, cy2 - corridorWidth/2,
-                     Math.abs(cx2 - cx1) + corridorWidth, corridorWidth);
+      // Teleporter visual
+      const time = this.animFrame * 0.05;
+      ctx.save();
+      ctx.translate(teleporter.x, teleporter.y);
+      ctx.rotate(time);
+      
+      // Outer ring
+      ctx.strokeStyle = '#ff00ff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 20, 0, Math.PI * 2);
+      ctx.stroke();
+      
+      // Inner pattern
+      ctx.strokeStyle = '#ff88ff';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 4; i++) {
+        const angle = (i / 4) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(angle) * 15, Math.sin(angle) * 15);
+        ctx.stroke();
+      }
+      
+      ctx.restore();
+      
+      // Warning text
+      ctx.fillStyle = '#ff00ff';
+      ctx.font = '10px "Segoe UI", system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText('⚠ TRAP', teleporter.x, teleporter.y - 25);
+    }
+    
+    // Render death pits
+    for (const pit of this.deathPits) {
+      const gridX = Math.floor(pit.x / 120);
+      const gridY = Math.floor(pit.y / 120);
+      if (!this.exploredAreas.has(`${gridX},${gridY}`)) continue;
+      
+      // Spike visual
+      const time = this.animFrame * 0.03;
+      ctx.fillStyle = '#440000';
+      ctx.beginPath();
+      ctx.arc(pit.x, pit.y, 12, 0, Math.PI * 2);
+      ctx.fill();
+      
+      ctx.fillStyle = '#ff2200';
+      for (let i = 0; i < 6; i++) {
+        const angle = (i / 6) * Math.PI * 2 + time;
+        const sx = pit.x + Math.cos(angle) * 8;
+        const sy = pit.y + Math.sin(angle) * 8;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + Math.cos(angle) * 5, sy + Math.sin(angle) * 5);
+        ctx.lineTo(sx + Math.cos(angle + 0.5) * 3, sy + Math.sin(angle + 0.5) * 3);
+        ctx.fill();
+      }
     }
   }
   
@@ -2113,6 +2399,42 @@ export class GameEngine {
     ctx.font = '12px "Segoe UI", system-ui';
     ctx.textAlign = 'center';
     ctx.fillText('Press E - Next Floor', x, y - 35);
+  }
+  
+  renderRetreatPortal(x: number, y: number) {
+    const ctx = this.ctx;
+    const time = this.animFrame * 0.04;
+    
+    // Red/orange retreat portal
+    for (let i = 3; i >= 0; i--) {
+      const radius = 18 + i * 6 + Math.sin(time + i) * 2;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 100, 50, ${0.25 - i * 0.05})`;
+      ctx.fill();
+    }
+    
+    ctx.beginPath();
+    ctx.arc(x, y, 12, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff6633';
+    ctx.fill();
+    ctx.strokeStyle = '#ffaa00';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    
+    // Arrow symbol
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px "Segoe UI", system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('←', x, y + 5);
+    
+    // Text
+    ctx.fillStyle = '#ffaa00';
+    ctx.font = '11px "Segoe UI", system-ui';
+    ctx.fillText('RETREAT', x, y - 25);
+    ctx.fillStyle = '#aaaaaa';
+    ctx.font = '9px "Segoe UI", system-ui';
+    ctx.fillText('Press E to exit', x, y - 14);
   }
   
   renderChest(x: number, y: number) {
@@ -2284,6 +2606,94 @@ export class GameEngine {
     ctx.globalAlpha = 1;
   }
   
+  renderFogOfWar() {
+    const ctx = this.ctx;
+    if (!this.player) return;
+    
+    const cellSize = 120;
+    const zoom = this.camera.zoom;
+    const cx = this.width / 2;
+    const cy = this.height / 2;
+    
+    // Calculate visible area in world coordinates
+    const viewWidth = this.width / zoom;
+    const viewHeight = this.height / zoom;
+    const viewLeft = this.camera.x - viewWidth / 2;
+    const viewTop = this.camera.y - viewHeight / 2;
+    const viewRight = this.camera.x + viewWidth / 2;
+    const viewBottom = this.camera.y + viewHeight / 2;
+    
+    // Render fog overlay for unexplored areas
+    ctx.save();
+    ctx.translate(cx + this.camera.shakeX, cy + this.camera.shakeY);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-this.camera.x, -this.camera.y);
+    
+    // Draw dark fog over unexplored areas
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.95)';
+    
+    const startGridX = Math.floor(viewLeft / cellSize) - 1;
+    const endGridX = Math.ceil(viewRight / cellSize) + 1;
+    const startGridY = Math.floor(viewTop / cellSize) - 1;
+    const endGridY = Math.ceil(viewBottom / cellSize) + 1;
+    
+    for (let gy = startGridY; gy <= endGridY; gy++) {
+      for (let gx = startGridX; gx <= endGridX; gx++) {
+        const key = `${gx},${gy}`;
+        if (!this.exploredAreas.has(key)) {
+          ctx.fillRect(gx * cellSize, gy * cellSize, cellSize, cellSize);
+        }
+      }
+    }
+    
+    // Add fog edge effect around player (soft darkness)
+    const playerGridX = Math.floor(this.player.x / cellSize);
+    const playerGridY = Math.floor(this.player.y / cellSize);
+    
+    // Draw fog gradient around explored edges
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const gx = playerGridX + dx;
+        const gy = playerGridY + dy;
+        const key = `${gx},${gy}`;
+        
+        if (this.exploredAreas.has(key)) {
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist > 1.5) {
+            // Edge of explored area - add darkness
+            const alpha = 0.3 * (dist - 1.5);
+            ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(0.6, alpha)})`;
+            ctx.fillRect(gx * cellSize, gy * cellSize, cellSize, cellSize);
+          }
+        }
+      }
+    }
+    
+    // Swirling fog wisps at the edge of visibility
+    const time = this.animFrame * 0.01;
+    for (let i = 0; i < 8; i++) {
+      const angle = time + (i / 8) * Math.PI * 2;
+      const radius = 100 + Math.sin(time * 2 + i) * 30;
+      const fx = this.player.x + Math.cos(angle) * radius;
+      const fy = this.player.y + Math.sin(angle) * radius;
+      
+      const gridX = Math.floor(fx / cellSize);
+      const gridY = Math.floor(fy / cellSize);
+      const key = `${gridX},${gridY}`;
+      
+      // Only draw if at the edge of fog (not yet explored)
+      if (!this.exploredAreas.has(key)) {
+        const alpha = 0.2 + Math.sin(time * 3 + i) * 0.05;
+        ctx.fillStyle = `rgba(20, 10, 40, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 15 + Math.sin(time + i) * 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    
+    ctx.restore();
+  }
+  
   renderHUD() {
     const ctx = this.ctx;
     if (!this.player) return;
@@ -2428,13 +2838,100 @@ export class GameEngine {
     ctx.fillStyle = '#666666';
     ctx.font = '11px "Segoe UI", system-ui';
     ctx.textAlign = 'left';
-    ctx.fillText('WASD: Move | LClick: Attack | RClick: Skill1 | Q: Skill2 | SPACE: Dash | TAB: Rings | E: Interact | M: Sound', 20, this.height - 15);
+    ctx.fillText('WASD: Move | LClick: Attack | RClick: Skill1 | Q: Skill2 | SPACE: Dash | TAB: Rings | E: Interact | ESC: Exit Run', 20, this.height - 15);
     
     // Sound indicator
     ctx.fillStyle = audioManager.isEnabled() ? '#44ff44' : '#ff4444';
     ctx.font = '12px "Segoe UI", system-ui';
     ctx.textAlign = 'right';
     ctx.fillText(audioManager.isEnabled() ? '🔊 Sound ON' : '🔇 Sound OFF', this.width - 20, this.height - 15);
+    
+    // Teleporter warning
+    if (this.teleporterWarning) {
+      const blink = Math.sin(this.animFrame * 0.15) > 0;
+      if (blink) {
+        ctx.fillStyle = '#ff00ff';
+        ctx.font = 'bold 18px "Segoe UI", system-ui';
+        ctx.textAlign = 'center';
+        ctx.fillText('⚠ TELEPORT TRAP NEARBY! ⚠', this.width / 2, this.height - 80);
+      }
+    }
+    
+    // Rooms explored counter
+    ctx.fillStyle = '#888888';
+    ctx.font = '11px "Segoe UI", system-ui';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Explored: ${this.exploredAreas.size}/${this.rooms.length} rooms`, 20, this.height - 55);
+    
+    // Danger level indicator
+    const nearbyMonsters = this.monsters.filter(m => {
+      if (m.state === 'dead') return false;
+      const dx = m.x - p.x;
+      const dy = m.y - p.y;
+      return Math.sqrt(dx * dx + dy * dy) < 300;
+    }).length;
+    
+    const nearbyTraps = this.teleporters.filter(t => {
+      const dx = t.x - p.x;
+      const dy = t.y - p.y;
+      return Math.sqrt(dx * dx + dy * dy) < 200;
+    }).length;
+    
+    const dangerLevel = Math.min(5, nearbyMonsters + nearbyTraps * 2);
+    if (dangerLevel > 0) {
+      ctx.fillStyle = dangerLevel >= 4 ? '#ff0000' : dangerLevel >= 2 ? '#ffaa00' : '#ffff00';
+      ctx.font = '12px "Segoe UI", system-ui';
+      ctx.textAlign = 'left';
+      ctx.fillText(`Danger: ${'⚠'.repeat(dangerLevel)}`, 20, this.height - 70);
+    }
+    
+    // Exit compass (when all monsters dead)
+    const allCleared = this.monsters.every(m => m.state === 'dead');
+    if (allCleared) {
+      const exitRoom = this.rooms.find(r => r.hasBoss);
+      if (exitRoom) {
+        const exitX = exitRoom.x + exitRoom.width / 2;
+        const exitY = exitRoom.y + exitRoom.height / 2;
+        const dx = exitX - p.x;
+        const dy = exitY - p.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const angle = Math.atan2(dy, dx);
+        
+        // Draw compass at top center
+        const compassX = this.width / 2;
+        const compassY = 100;
+        
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.beginPath();
+        ctx.arc(compassX, compassY, 25, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.strokeStyle = '#66ccff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(compassX, compassY, 25, 0, Math.PI * 2);
+        ctx.stroke();
+        
+        // Arrow pointing to exit
+        ctx.save();
+        ctx.translate(compassX, compassY);
+        ctx.rotate(angle);
+        ctx.fillStyle = '#66ccff';
+        ctx.beginPath();
+        ctx.moveTo(20, 0);
+        ctx.lineTo(10, -6);
+        ctx.lineTo(10, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        
+        // Distance text
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '10px "Segoe UI", system-ui';
+        ctx.textAlign = 'center';
+        ctx.fillText(`EXIT: ${Math.floor(dist)}px`, compassX, compassY + 40);
+      }
+    }
     
     // Floor cleared notification
     if (this.floorClearedTimer > 0) {
@@ -2482,39 +2979,84 @@ export class GameEngine {
   renderMinimap() {
     const ctx = this.ctx;
     const mapX = 20;
-    const mapY = this.height - 160;
-    const mapScale = 0.08;
+    const mapY = this.height - 180;
+    const mapSize = 150;
+    const cellSize = 120;
     
-    ctx.fillStyle = 'rgba(0,0,0,0.7)';
-    ctx.fillRect(mapX - 5, mapY - 5, 160, 130);
+    // Calculate map bounds
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const room of this.rooms) {
+      minX = Math.min(minX, room.x);
+      minY = Math.min(minY, room.y);
+      maxX = Math.max(maxX, room.x + room.width);
+      maxY = Math.max(maxY, room.y + room.height);
+    }
+    
+    const worldWidth = maxX - minX;
+    const worldHeight = maxY - minY;
+    const mapScale = Math.min(mapSize / worldWidth, mapSize / worldHeight);
+    
+    // Background
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(mapX - 5, mapY - 20, mapSize + 10, mapSize + 30);
     ctx.strokeStyle = '#444444';
-    ctx.strokeRect(mapX - 5, mapY - 5, 160, 130);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(mapX - 5, mapY - 20, mapSize + 10, mapSize + 30);
     
     ctx.fillStyle = '#ffffff';
     ctx.font = '10px "Segoe UI", system-ui';
     ctx.textAlign = 'left';
-    ctx.fillText('MINIMAP', mapX, mapY - 8);
+    ctx.fillText('MAP (explored only)', mapX, mapY - 8);
     
-    for (let i = 0; i < this.rooms.length; i++) {
-      const room = this.rooms[i];
-      const rx = mapX + room.x * mapScale;
-      const ry = mapY + room.y * mapScale;
+    // Render explored rooms
+    for (const room of this.rooms) {
+      const gridX = Math.floor(room.x / cellSize);
+      const gridY = Math.floor(room.y / cellSize);
+      const key = `${gridX},${gridY}`;
+      
+      if (!this.exploredAreas.has(key)) continue;
+      
+      const rx = mapX + (room.x - minX) * mapScale;
+      const ry = mapY + (room.y - minY) * mapScale;
       const rw = room.width * mapScale;
       const rh = room.height * mapScale;
       
       const allRoomMonstersDead = room.monsters.every(m => m.state === 'dead');
       ctx.fillStyle = allRoomMonstersDead ? '#335533' : '#553333';
       if (room.hasBoss) ctx.fillStyle = allRoomMonstersDead ? '#555533' : '#553333';
-      ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = '#666666';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillRect(rx, ry, Math.max(2, rw), Math.max(2, rh));
+    }
+    
+    // Render teleporters on minimap
+    for (const teleporter of this.teleporters) {
+      const gridX = Math.floor(teleporter.x / cellSize);
+      const gridY = Math.floor(teleporter.y / cellSize);
+      if (!this.exploredAreas.has(`${gridX},${gridY}`)) continue;
+      
+      const tx = mapX + (teleporter.x - minX) * mapScale;
+      const ty = mapY + (teleporter.y - minY) * mapScale;
+      ctx.fillStyle = '#ff00ff';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    
+    // Render death pits on minimap
+    for (const pit of this.deathPits) {
+      const gridX = Math.floor(pit.x / cellSize);
+      const gridY = Math.floor(pit.y / cellSize);
+      if (!this.exploredAreas.has(`${gridX},${gridY}`)) continue;
+      
+      const px = mapX + (pit.x - minX) * mapScale;
+      const py = mapY + (pit.y - minY) * mapScale;
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(px - 1, py - 1, 2, 2);
     }
     
     // Player dot
     if (this.player) {
-      const px = mapX + this.player.x * mapScale;
-      const py = mapY + this.player.y * mapScale;
+      const px = mapX + (this.player.x - minX) * mapScale;
+      const py = mapY + (this.player.y - minY) * mapScale;
       ctx.fillStyle = '#00ff00';
       ctx.beginPath();
       ctx.arc(px, py, 3, 0, Math.PI * 2);
