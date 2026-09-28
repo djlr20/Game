@@ -1487,19 +1487,53 @@ export class GameEngine {
       p.facing.y = moveY;
     }
     
-    // Apply movement
+    // Apply movement with smooth interpolation
     if (p.isDashing) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.dashTimer -= dt;
+      
+      // Dash trail particles
+      if (this.animFrame % 2 === 0) {
+        this.particles.push({
+          x: p.x, y: p.y,
+          vx: (Math.random() - 0.5) * 30,
+          vy: (Math.random() - 0.5) * 30,
+          life: 0.3, maxLife: 0.3,
+          color: p.spirit.color,
+          size: 8,
+        });
+      }
+      
       if (p.dashTimer <= 0) {
         p.isDashing = false;
         p.vx = 0;
         p.vy = 0;
       }
     } else {
-      p.x += moveX * p.speed * dt + p.knockbackX * dt * 5;
-      p.y += moveY * p.speed * dt + p.knockbackY * dt * 5;
+      // Smooth movement with acceleration
+      const targetVx = moveX * p.speed;
+      const targetVy = moveY * p.speed;
+      const accel = 0.15; // Acceleration factor
+      
+      p.vx += (targetVx - p.vx) * accel;
+      p.vy += (targetVy - p.vy) * accel;
+      
+      p.x += p.vx * dt + p.knockbackX * dt * 5;
+      p.y += p.vy * dt + p.knockbackY * dt * 5;
+      
+      // Movement particles
+      if ((moveX !== 0 || moveY !== 0) && this.animFrame % 4 === 0) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 10,
+          y: p.y + (Math.random() - 0.5) * 10,
+          vx: -p.vx * 0.1 + (Math.random() - 0.5) * 20,
+          vy: -p.vy * 0.1 + (Math.random() - 0.5) * 20,
+          life: 0.2, maxLife: 0.2,
+          color: '#ffffff44',
+          size: 3,
+        });
+      }
     }
     
     // Room collision - keep player inside current room
@@ -1693,28 +1727,31 @@ export class GameEngine {
   }
   
   constrainPlayerToRoom(p: PlayerState) {
-    // For maze-based layout, check if player is inside any valid room
+    // Solid collision - player cannot pass through walls
     const cellSize = 120;
+    const margin = 12; // Player collision margin
     
-    // Check if player is inside any room
-    let insideAnyRoom = false;
+    // Check if player is inside any walkable cell
+    let insideWalkable = false;
     for (const room of this.rooms) {
-      if (p.x >= room.x + 5 && p.x <= room.x + room.width - 5 &&
-          p.y >= room.y + 5 && p.y <= room.y + room.height - 5) {
-        insideAnyRoom = true;
+      if (p.x >= room.x + margin && p.x <= room.x + room.width - margin &&
+          p.y >= room.y + margin && p.y <= room.y + room.height - margin) {
+        insideWalkable = true;
         break;
       }
     }
     
-    if (!insideAnyRoom) {
-      // Find closest room and push player back
+    if (!insideWalkable) {
+      // Find the closest walkable cell and push player back
       let closestRoom: Room | null = null;
       let minDist = Infinity;
       
       for (const room of this.rooms) {
-        const cx = room.x + room.width / 2;
-        const cy = room.y + room.height / 2;
-        const dist = Math.sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2);
+        // Find closest point on room to player
+        const closestX = Math.max(room.x + margin, Math.min(room.x + room.width - margin, p.x));
+        const closestY = Math.max(room.y + margin, Math.min(room.y + room.height - margin, p.y));
+        const dist = Math.sqrt((p.x - closestX) ** 2 + (p.y - closestY) ** 2);
+        
         if (dist < minDist) {
           minDist = dist;
           closestRoom = room;
@@ -1723,8 +1760,8 @@ export class GameEngine {
       
       if (closestRoom) {
         // Clamp to room bounds
-        p.x = Math.max(closestRoom.x + 10, Math.min(closestRoom.x + closestRoom.width - 10, p.x));
-        p.y = Math.max(closestRoom.y + 10, Math.min(closestRoom.y + closestRoom.height - 10, p.y));
+        p.x = Math.max(closestRoom.x + margin, Math.min(closestRoom.x + closestRoom.width - margin, p.x));
+        p.y = Math.max(closestRoom.y + margin, Math.min(closestRoom.y + closestRoom.height - margin, p.y));
       }
     }
   }
@@ -1732,6 +1769,7 @@ export class GameEngine {
   updateMonsters(dt: number) {
     if (!this.player) return;
     const p = this.player;
+    const cellSize = 120;
     
     for (const monster of this.monsters) {
       if (monster.state === 'dead') {
@@ -1761,26 +1799,90 @@ export class GameEngine {
           }
         } else {
           monster.state = 'chase';
+          // Smart pathfinding - move through corridors
           const speed = monster.speed * dt;
-          monster.x += (dx / dist) * speed;
-          monster.y += (dy / dist) * speed;
+          const moveX = (dx / dist) * speed;
+          const moveY = (dy / dist) * speed;
+          
+          // Try to move, check collision
+          const newX = monster.x + moveX;
+          const newY = monster.y + moveY;
+          
+          // Check if new position is valid
+          if (this.isPositionWalkable(newX, newY, cellSize)) {
+            monster.x = newX;
+            monster.y = newY;
+          } else {
+            // Try moving only in X or Y direction
+            if (this.isPositionWalkable(newX, monster.y, cellSize)) {
+              monster.x = newX;
+            } else if (this.isPositionWalkable(monster.x, newY, cellSize)) {
+              monster.y = newY;
+            }
+          }
         }
       } else {
         monster.state = 'idle';
-        // Wander
-        if (Math.random() < 0.01) {
-          monster.vx = (Math.random() - 0.5) * monster.speed * 0.3;
-          monster.vy = (Math.random() - 0.5) * monster.speed * 0.3;
+        // Wander within current room
+        if (Math.random() < 0.02) {
+          const angle = Math.random() * Math.PI * 2;
+          monster.vx = Math.cos(angle) * monster.speed * 0.3;
+          monster.vy = Math.sin(angle) * monster.speed * 0.3;
         }
-        monster.x += monster.vx * dt;
-        monster.y += monster.vy * dt;
+        
+        const newX = monster.x + monster.vx * dt;
+        const newY = monster.y + monster.vy * dt;
+        
+        if (this.isPositionWalkable(newX, newY, cellSize)) {
+          monster.x = newX;
+          monster.y = newY;
+        } else {
+          // Hit wall, change direction
+          monster.vx = 0;
+          monster.vy = 0;
+        }
+        
         monster.vx *= 0.95;
         monster.vy *= 0.95;
+      }
+      
+      // Constrain monster to walkable area
+      if (!this.isPositionWalkable(monster.x, monster.y, cellSize)) {
+        // Find closest walkable position
+        let closestRoom: Room | null = null;
+        let minDist = Infinity;
+        
+        for (const room of this.rooms) {
+          const closestX = Math.max(room.x + 15, Math.min(room.x + room.width - 15, monster.x));
+          const closestY = Math.max(room.y + 15, Math.min(room.y + room.height - 15, monster.y));
+          const dist = Math.sqrt((monster.x - closestX) ** 2 + (monster.y - closestY) ** 2);
+          
+          if (dist < minDist) {
+            minDist = dist;
+            closestRoom = room;
+          }
+        }
+        
+        if (closestRoom) {
+          monster.x = Math.max(closestRoom.x + 15, Math.min(closestRoom.x + closestRoom.width - 15, monster.x));
+          monster.y = Math.max(closestRoom.y + 15, Math.min(closestRoom.y + closestRoom.height - 15, monster.y));
+        }
       }
     }
     
     // Remove fully dead monsters
     this.monsters = this.monsters.filter(m => m.state !== 'dead' || m.deathTimer > 0);
+  }
+  
+  isPositionWalkable(x: number, y: number, cellSize: number): boolean {
+    // Check if position is inside any room
+    for (const room of this.rooms) {
+      if (x >= room.x + 10 && x <= room.x + room.width - 10 &&
+          y >= room.y + 10 && y <= room.y + room.height - 10) {
+        return true;
+      }
+    }
+    return false;
   }
   
   monsterAttack(monster: Monster) {
@@ -1901,8 +2003,15 @@ export class GameEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= dt;
-      p.vx *= 0.95;
-      p.vy *= 0.95;
+      
+      // Smooth deceleration
+      p.vx *= 0.92;
+      p.vy *= 0.92;
+      
+      // Gravity for some particles
+      if (p.size > 5) {
+        p.vy += 50 * dt;
+      }
     }
     this.particles = this.particles.filter(p => p.life > 0);
   }
@@ -1910,26 +2019,30 @@ export class GameEngine {
   updateCamera(dt: number) {
     if (!this.player) return;
     
-    // Follow player with look-ahead
-    const lookAhead = 40;
+    // Follow player with look-ahead - smoother interpolation
+    const lookAhead = 50;
     const targetX = this.player.x + this.player.facing.x * lookAhead;
     const targetY = this.player.y + this.player.facing.y * lookAhead;
     
-    this.camera.x += (targetX - this.camera.x) * 5 * dt;
-    this.camera.y += (targetY - this.camera.y) * 5 * dt;
+    // Smooth camera follow with easing
+    const followSpeed = 6;
+    this.camera.x += (targetX - this.camera.x) * followSpeed * dt;
+    this.camera.y += (targetY - this.camera.y) * followSpeed * dt;
     
-    // Zoom
-    this.camera.zoom += (this.camera.targetZoom - this.camera.zoom) * 3 * dt;
+    // Zoom - smoother transition
+    const zoomSpeed = 4;
+    this.camera.zoom += (this.camera.targetZoom - this.camera.zoom) * zoomSpeed * dt;
     
-    // Shake
+    // Shake - decay smoothly
     if (this.camera.shakeIntensity > 0) {
-      this.camera.shakeX = (Math.random() - 0.5) * this.camera.shakeIntensity;
-      this.camera.shakeY = (Math.random() - 0.5) * this.camera.shakeIntensity;
-      this.camera.shakeIntensity *= 0.85;
-      if (this.camera.shakeIntensity < 0.5) this.camera.shakeIntensity = 0;
-    } else {
-      this.camera.shakeX = 0;
-      this.camera.shakeY = 0;
+      this.camera.shakeX = (Math.random() - 0.5) * this.camera.shakeIntensity * 2;
+      this.camera.shakeY = (Math.random() - 0.5) * this.camera.shakeIntensity * 2;
+      this.camera.shakeIntensity *= 0.9; // Slower decay for smoother feel
+      if (this.camera.shakeIntensity < 0.3) {
+        this.camera.shakeIntensity = 0;
+        this.camera.shakeX = 0;
+        this.camera.shakeY = 0;
+      }
     }
   }
   
@@ -2136,16 +2249,40 @@ export class GameEngine {
       }
     }
     
-    // Render projectiles
+    // Render projectiles with trails
     for (const proj of this.projectiles) {
+      // Trail
+      const trailLength = 3;
+      for (let i = 1; i <= trailLength; i++) {
+        const alpha = (1 - i / trailLength) * 0.5;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = proj.color;
+        ctx.beginPath();
+        ctx.arc(
+          proj.x - proj.vx * 0.01 * i,
+          proj.y - proj.vy * 0.01 * i,
+          proj.size * (1 - i / trailLength * 0.5),
+          0, Math.PI * 2
+        );
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      
+      // Main projectile
+      const projGradient = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, proj.size);
+      projGradient.addColorStop(0, '#ffffff');
+      projGradient.addColorStop(0.5, proj.color);
+      projGradient.addColorStop(1, proj.color + '00');
+      ctx.fillStyle = projGradient;
       ctx.beginPath();
-      ctx.arc(proj.x, proj.y, proj.size, 0, Math.PI * 2);
-      ctx.fillStyle = proj.color;
+      ctx.arc(proj.x, proj.y, proj.size * 1.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.shadowColor = proj.color;
-      ctx.shadowBlur = 10;
+      
+      // Core
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(proj.x, proj.y, proj.size * 0.6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.shadowBlur = 0;
     }
     
     // Render monsters
@@ -2174,13 +2311,29 @@ export class GameEngine {
       ctx.fillText(pickup.type === 'health' ? '+' : '◆', pickup.x, pickup.y + bob + 3);
     }
     
-    // Render particles
+    // Render particles with glow
     for (const p of this.particles) {
       const alpha = p.life / p.maxLife;
-      ctx.globalAlpha = alpha;
+      const size = p.size * alpha;
+      
+      // Glow
+      ctx.globalAlpha = alpha * 0.5;
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, size * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Core
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, size * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Outer
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -2208,6 +2361,16 @@ export class GameEngine {
     
     // Render HUD (screen space)
     this.renderHUD();
+    
+    // Vignette effect
+    const vignetteGradient = ctx.createRadialGradient(
+      this.width / 2, this.height / 2, this.height * 0.3,
+      this.width / 2, this.height / 2, this.height * 0.8
+    );
+    vignetteGradient.addColorStop(0, 'rgba(0,0,0,0)');
+    vignetteGradient.addColorStop(1, 'rgba(0,0,0,0.4)');
+    ctx.fillStyle = vignetteGradient;
+    ctx.fillRect(0, 0, this.width, this.height);
   }
   
   getBiomeColors(): { floor: string; wall: string; pattern: string; accent: string } {
@@ -2233,8 +2396,14 @@ export class GameEngine {
       // Only render if explored
       if (!this.exploredAreas.has(key)) continue;
       
-      // Floor
-      ctx.fillStyle = biome.floor;
+      // Floor with gradient
+      const floorGradient = ctx.createRadialGradient(
+        room.x + room.width / 2, room.y + room.height / 2, 0,
+        room.x + room.width / 2, room.y + room.height / 2, room.width * 0.7
+      );
+      floorGradient.addColorStop(0, biome.floor);
+      floorGradient.addColorStop(1, biome.pattern);
+      ctx.fillStyle = floorGradient;
       ctx.fillRect(room.x, room.y, room.width, room.height);
       
       // Walls (only draw borders that are adjacent to non-path cells)
@@ -2303,8 +2472,30 @@ export class GameEngine {
       
       // Room accent glow (for boss rooms)
       if (room.hasBoss) {
-        ctx.fillStyle = biome.accent + '11';
-        ctx.fillRect(room.x + 10, room.y + 10, room.width - 20, room.height - 20);
+        const bossGlow = ctx.createRadialGradient(
+          room.x + room.width / 2, room.y + room.height / 2, 0,
+          room.x + room.width / 2, room.y + room.height / 2, room.width * 0.5
+        );
+        bossGlow.addColorStop(0, biome.accent + '33');
+        bossGlow.addColorStop(1, biome.accent + '00');
+        ctx.fillStyle = bossGlow;
+        ctx.fillRect(room.x, room.y, room.width, room.height);
+      }
+      
+      // Ambient light around player
+      if (this.player) {
+        const playerInRoom = room.x <= this.player.x && this.player.x <= room.x + room.width &&
+                            room.y <= this.player.y && this.player.y <= room.y + room.height;
+        if (playerInRoom) {
+          const lightGradient = ctx.createRadialGradient(
+            this.player.x, this.player.y, 0,
+            this.player.x, this.player.y, 150
+          );
+          lightGradient.addColorStop(0, '#ffffff22');
+          lightGradient.addColorStop(1, '#ffffff00');
+          ctx.fillStyle = lightGradient;
+          ctx.fillRect(room.x, room.y, room.width, room.height);
+        }
       }
     }
     
@@ -2450,6 +2641,7 @@ export class GameEngine {
   
   renderMonster(monster: Monster) {
     const ctx = this.ctx;
+    const time = this.animFrame * 0.05;
     
     if (monster.state === 'dead') {
       ctx.globalAlpha = monster.deathTimer / 0.5;
@@ -2458,73 +2650,173 @@ export class GameEngine {
     const flash = monster.hitFlash > 0;
     
     // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath();
-    ctx.ellipse(monster.x, monster.y + monster.height / 2, monster.width / 2, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(monster.x, monster.y + monster.height / 2 + 2, monster.width / 2 + 2, 7, 0, 0, Math.PI * 2);
     ctx.fill();
+    
+    // Monster glow
+    if (monster.type !== 'normal') {
+      const glowColor = monster.type === 'boss' ? '#ffd700' : '#ff8800';
+      const glowGradient = ctx.createRadialGradient(
+        monster.x, monster.y, 0,
+        monster.x, monster.y, monster.width
+      );
+      glowGradient.addColorStop(0, glowColor + '44');
+      glowGradient.addColorStop(1, glowColor + '00');
+      ctx.fillStyle = glowGradient;
+      ctx.beginPath();
+      ctx.arc(monster.x, monster.y, monster.width, 0, Math.PI * 2);
+      ctx.fill();
+    }
     
     // Body
     ctx.fillStyle = flash ? '#ffffff' : monster.color;
+    
     if (monster.type === 'boss') {
-      // Boss - larger, more detailed
+      // Boss - larger, more detailed with animation
+      const pulse = Math.sin(time * 2) * 2;
+      
+      // Outer ring
+      ctx.strokeStyle = '#ffd700';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(monster.x, monster.y, monster.width / 2 + pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      
+      // Main body
+      const bossGradient = ctx.createRadialGradient(
+        monster.x - 10, monster.y - 10, 0,
+        monster.x, monster.y, monster.width / 2
+      );
+      bossGradient.addColorStop(0, flash ? '#ffffff' : '#ffaa00');
+      bossGradient.addColorStop(1, flash ? '#ffffff' : monster.color);
+      ctx.fillStyle = bossGradient;
       ctx.beginPath();
       ctx.arc(monster.x, monster.y, monster.width / 2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#ffd700';
-      ctx.lineWidth = 3;
-      ctx.stroke();
       
       // Crown
       ctx.fillStyle = '#ffd700';
       ctx.beginPath();
-      ctx.moveTo(monster.x - 15, monster.y - 30);
-      ctx.lineTo(monster.x - 10, monster.y - 40);
-      ctx.lineTo(monster.x - 5, monster.y - 32);
-      ctx.lineTo(monster.x, monster.y - 45);
-      ctx.lineTo(monster.x + 5, monster.y - 32);
-      ctx.lineTo(monster.x + 10, monster.y - 40);
-      ctx.lineTo(monster.x + 15, monster.y - 30);
+      ctx.moveTo(monster.x - 18, monster.y - 32);
+      ctx.lineTo(monster.x - 12, monster.y - 45);
+      ctx.lineTo(monster.x - 6, monster.y - 35);
+      ctx.lineTo(monster.x, monster.y - 50);
+      ctx.lineTo(monster.x + 6, monster.y - 35);
+      ctx.lineTo(monster.x + 12, monster.y - 45);
+      ctx.lineTo(monster.x + 18, monster.y - 32);
       ctx.closePath();
       ctx.fill();
+      ctx.strokeStyle = '#ffaa00';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      
     } else if (monster.type === 'miniboss') {
-      // Mini-boss
+      // Mini-boss with glow
+      const pulse = Math.sin(time * 3) * 1.5;
+      
+      ctx.strokeStyle = '#ff8800';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(monster.x, monster.y, monster.width / 2 + pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      
+      const miniGradient = ctx.createRadialGradient(
+        monster.x - 5, monster.y - 5, 0,
+        monster.x, monster.y, monster.width / 2
+      );
+      miniGradient.addColorStop(0, flash ? '#ffffff' : '#ffaa44');
+      miniGradient.addColorStop(1, flash ? '#ffffff' : monster.color);
+      ctx.fillStyle = miniGradient;
       ctx.beginPath();
       ctx.arc(monster.x, monster.y, monster.width / 2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#ff8800';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      
     } else {
-      // Normal monster
-      ctx.fillRect(monster.x - monster.width / 2, monster.y - monster.height / 2, monster.width, monster.height);
+      // Normal monster - rounded rectangle
+      const cornerRadius = 8;
+      const x = monster.x - monster.width / 2;
+      const y = monster.y - monster.height / 2;
+      const w = monster.width;
+      const h = monster.height;
+      
+      ctx.beginPath();
+      ctx.moveTo(x + cornerRadius, y);
+      ctx.lineTo(x + w - cornerRadius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + cornerRadius);
+      ctx.lineTo(x + w, y + h - cornerRadius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - cornerRadius, y + h);
+      ctx.lineTo(x + cornerRadius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - cornerRadius);
+      ctx.lineTo(x, y + cornerRadius);
+      ctx.quadraticCurveTo(x, y, x + cornerRadius, y);
+      ctx.closePath();
+      ctx.fill();
+      
+      // Inner highlight
+      ctx.fillStyle = '#ffffff22';
+      ctx.beginPath();
+      ctx.arc(monster.x - 5, monster.y - 5, monster.width / 4, 0, Math.PI * 2);
+      ctx.fill();
     }
     
-    // Eyes
-    ctx.fillStyle = flash ? '#ff0000' : '#ff3333';
+    // Eyes - glowing
     const eyeOffset = monster.width / 6;
+    const eyeGlow = flash ? '#ff0000' : '#ff4444';
+    
+    // Eye glow
+    ctx.fillStyle = eyeGlow + '66';
+    ctx.beginPath();
+    ctx.arc(monster.x - eyeOffset, monster.y - 3, 5, 0, Math.PI * 2);
+    ctx.arc(monster.x + eyeOffset, monster.y - 3, 5, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Eye core
+    ctx.fillStyle = flash ? '#ff0000' : '#ff3333';
     ctx.beginPath();
     ctx.arc(monster.x - eyeOffset, monster.y - 3, 3, 0, Math.PI * 2);
     ctx.arc(monster.x + eyeOffset, monster.y - 3, 3, 0, Math.PI * 2);
     ctx.fill();
     
+    // Eye highlight
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(monster.x - eyeOffset + 1, monster.y - 4, 1, 0, Math.PI * 2);
+    ctx.arc(monster.x + eyeOffset + 1, monster.y - 4, 1, 0, Math.PI * 2);
+    ctx.fill();
+    
     // HP bar
     if (monster.state !== 'dead') {
       const barWidth = monster.width + 10;
-      const barHeight = 5;
+      const barHeight = 6;
       const barX = monster.x - barWidth / 2;
-      const barY = monster.y - monster.height / 2 - 12;
+      const barY = monster.y - monster.height / 2 - 14;
+      
+      // Bar background
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(barX - 1, barY - 1, barWidth + 2, barHeight + 2);
       
       ctx.fillStyle = '#330000';
       ctx.fillRect(barX, barY, barWidth, barHeight);
-      ctx.fillStyle = monster.type === 'boss' ? '#ffd700' : '#ff3333';
-      ctx.fillRect(barX, barY, barWidth * (monster.hp / monster.maxHp), barHeight);
+      
+      // HP fill with gradient
+      const hpPercent = monster.hp / monster.maxHp;
+      const hpColor = hpPercent > 0.5 ? '#ff3333' : hpPercent > 0.25 ? '#ffaa00' : '#ff0000';
+      ctx.fillStyle = monster.type === 'boss' ? '#ffd700' : hpColor;
+      ctx.fillRect(barX, barY, barWidth * hpPercent, barHeight);
+      
+      // Bar border
+      ctx.strokeStyle = '#666666';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX, barY, barWidth, barHeight);
       
       // Name for bosses
       if (monster.type !== 'normal') {
         ctx.fillStyle = '#ffffff';
-        ctx.font = '11px "Segoe UI", system-ui';
+        ctx.font = 'bold 12px "Segoe UI", system-ui';
         ctx.textAlign = 'center';
-        ctx.fillText(monster.name, monster.x, barY - 5);
+        ctx.fillText(monster.name, monster.x, barY - 6);
       }
     }
     
@@ -2538,30 +2830,53 @@ export class GameEngine {
     
     const flash = p.hitFlash > 0;
     const dashEffect = p.isDashing;
+    const time = this.animFrame * 0.05;
     
     // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath();
-    ctx.ellipse(p.x, p.y + p.height / 2, p.width / 2, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x, p.y + p.height / 2 + 2, p.width / 2 + 2, 7, 0, 0, Math.PI * 2);
     ctx.fill();
     
-    // Dash trail
+    // Dash trail - multiple afterimages
     if (dashEffect) {
-      ctx.globalAlpha = 0.3;
-      ctx.fillStyle = p.spirit.color;
-      ctx.beginPath();
-      ctx.arc(p.x - p.vx * 0.02, p.y - p.vy * 0.02, p.width / 2 + 4, 0, Math.PI * 2);
-      ctx.fill();
+      for (let i = 3; i >= 1; i--) {
+        const alpha = 0.3 - i * 0.08;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.spirit.color;
+        ctx.beginPath();
+        ctx.arc(p.x - p.vx * 0.01 * i, p.y - p.vy * 0.01 * i, p.width / 2 + 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
     }
     
-    // Iframes visual
+    // Iframes visual - flashing
     if (p.iframes > 0 && this.animFrame % 4 < 2) {
-      ctx.globalAlpha = 0.5;
+      ctx.globalAlpha = 0.4;
     }
     
-    // Body
+    // Outer glow
+    const glowSize = 20 + Math.sin(time) * 3;
+    const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowSize);
+    gradient.addColorStop(0, p.spirit.color + '44');
+    gradient.addColorStop(1, p.spirit.color + '00');
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, glowSize, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Body - main circle
     ctx.fillStyle = flash ? '#ffffff' : p.spirit.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.width / 2, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Inner highlight
+    const innerGradient = ctx.createRadialGradient(p.x - 5, p.y - 5, 0, p.x, p.y, p.width / 2);
+    innerGradient.addColorStop(0, '#ffffff88');
+    innerGradient.addColorStop(1, '#ffffff00');
+    ctx.fillStyle = innerGradient;
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.width / 2, 0, Math.PI * 2);
     ctx.fill();
@@ -2571,36 +2886,83 @@ export class GameEngine {
     ctx.lineWidth = 2;
     ctx.stroke();
     
-    // Spirit ring visual (orbiting)
+    // Spirit ring visual (orbiting) - more rings visible
     const ringCount = p.rings.filter(r => r !== null).length;
-    for (let i = 0; i < Math.min(ringCount, 3); i++) {
+    for (let i = 0; i < Math.min(ringCount, 5); i++) {
       const ring = p.rings[i];
       if (!ring) continue;
-      const angle = this.animFrame * 0.03 + (i * Math.PI * 2 / Math.min(ringCount, 3));
-      const rx = p.x + Math.cos(angle) * 25;
-      const ry = p.y + Math.sin(angle) * 15;
+      const angle = time * 2 + (i * Math.PI * 2 / Math.min(ringCount, 5));
+      const radius = 22 + i * 3;
+      const rx = p.x + Math.cos(angle) * radius;
+      const ry = p.y + Math.sin(angle) * (radius * 0.6);
+      
+      // Ring glow
+      ctx.fillStyle = ring.color + '66';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 6, 0, Math.PI * 2);
+      ctx.fill();
+      
+      // Ring core
+      ctx.fillStyle = ring.color;
       ctx.beginPath();
       ctx.arc(rx, ry, 4, 0, Math.PI * 2);
-      ctx.fillStyle = ring.color;
       ctx.fill();
     }
     
-    // Facing indicator
+    // Facing indicator - arrow
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x + p.facing.x * 20, p.y + p.facing.y * 20);
+    ctx.lineTo(p.x + p.facing.x * 22, p.y + p.facing.y * 22);
     ctx.stroke();
     
-    // Attack visual
+    // Arrow head
+    const arrowAngle = Math.atan2(p.facing.y, p.facing.x);
+    const arrowSize = 8;
+    ctx.beginPath();
+    ctx.moveTo(p.x + p.facing.x * 22, p.y + p.facing.y * 22);
+    ctx.lineTo(
+      p.x + p.facing.x * 22 - Math.cos(arrowAngle - 0.5) * arrowSize,
+      p.y + p.facing.y * 22 - Math.sin(arrowAngle - 0.5) * arrowSize
+    );
+    ctx.moveTo(p.x + p.facing.x * 22, p.y + p.facing.y * 22);
+    ctx.lineTo(
+      p.x + p.facing.x * 22 - Math.cos(arrowAngle + 0.5) * arrowSize,
+      p.y + p.facing.y * 22 - Math.sin(arrowAngle + 0.5) * arrowSize
+    );
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+    
+    // Attack visual - slash effect
     if (p.attackTimer > 0.15) {
-      ctx.strokeStyle = p.spirit.color;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
       const attackAngle = Math.atan2(p.facing.y, p.facing.x);
-      ctx.arc(p.x, p.y, 45, attackAngle - 0.8, attackAngle + 0.8);
+      const slashProgress = (0.3 - p.attackTimer) / 0.15;
+      
+      // Slash arc
+      ctx.strokeStyle = p.spirit.color;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 40 + slashProgress * 10, attackAngle - 0.8, attackAngle + 0.8);
       ctx.stroke();
+      
+      // Slash particles
+      if (this.animFrame % 2 === 0) {
+        const particleAngle = attackAngle + (Math.random() - 0.5) * 1.6;
+        const particleDist = 35 + Math.random() * 15;
+        this.particles.push({
+          x: p.x + Math.cos(particleAngle) * particleDist,
+          y: p.y + Math.sin(particleAngle) * particleDist,
+          vx: Math.cos(particleAngle) * 100,
+          vy: Math.sin(particleAngle) * 100,
+          life: 0.2, maxLife: 0.2,
+          color: p.spirit.color,
+          size: 4,
+        });
+      }
+      ctx.lineCap = 'butt';
     }
     
     ctx.globalAlpha = 1;
